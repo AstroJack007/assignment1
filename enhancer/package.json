@@ -1,0 +1,23 @@
+{
+    "name": "beyondchats-enhancer",
+    "version": "1.0.0",
+    "description": "Article enhancement script using Google Search and LLM",
+    "main": "enhance-articles.js",
+    "type": "module",
+    "scripts": {
+        "start": "node enhance-articles.js"
+    },
+    "keywords": [
+        "llm",
+        "article",
+        "enhancement"
+    ],
+    "author": "",
+    "license": "MIT",
+    "dependencies": {
+        "@google/generative-ai": "^0.1.3",
+        "axios": "^1.6.5",
+        "dotenv": "^16.3.1",
+        "puppeteer": "^21.7.0"
+    }
+}
