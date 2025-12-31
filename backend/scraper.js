@@ -1,112 +1,88 @@
-import puppeteer from 'puppeteer';
+import axios from 'axios';
+import * as cheerio from 'cheerio';
 import { supabase } from './config/database.js';
 
-const BEYONDCHATS_BLOGS_URL = 'https://beyondchats.com/blogs/';
+const BEYONDCHATS_BLOGS_URL = 'https://beyondchats.com/blogs';
+const LAST_PAGE_NUMBER = 15;
 
 async function scrapeArticles() {
-    console.log('Launching browser...');
-    const browser = await puppeteer.launch({
-        headless: 'new',
-        args: ['--no-sandbox', '--disable-setuid-sandbox']
-    });
-
     try {
-        const page = await browser.newPage();
-        await page.setViewport({ width: 1920, height: 1080 });
+        console.log('Starting article scraper...');
+        console.log(`Fetching page ${LAST_PAGE_NUMBER} to get oldest articles...`);
 
-        console.log(`Navigating to ${BEYONDCHATS_BLOGS_URL}...`);
-        await page.goto(BEYONDCHATS_BLOGS_URL, {
-            waitUntil: 'networkidle2',
-            timeout: 60000
+        const url = `${BEYONDCHATS_BLOGS_URL}/page/${LAST_PAGE_NUMBER}/`;
+        const response = await axios.get(url, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            }
         });
 
-        await page.waitForTimeout(3000);
+        const $ = cheerio.load(response.data);
+        const articles = [];
 
-        console.log('Finding pagination...');
-        const paginationButtons = await page.$$('button, a[href*="page"], .pagination a, nav a');
+        $('article, .post, [class*="post"]').each((index, element) => {
+            if (articles.length >= 5) return false;
 
-        let lastPageButton = null;
-        for (const button of paginationButtons) {
-            const text = await page.evaluate(el => el.textContent.trim(), button);
-            const href = await page.evaluate(el => el.getAttribute('href'), button);
+            const $article = $(element);
 
-            if (text.match(/last|>>|next/i) || href?.includes('page')) {
-                lastPageButton = button;
-            }
-        }
+            const titleElement = $article.find('h1, h2, h3, .entry-title, [class*="title"]').first();
+            const linkElement = $article.find('a').first();
+            const authorElement = $article.find('.author, [class*="author"] a, [rel="author"]').first();
+            const dateElement = $article.find('time, .date, [class*="date"]').first();
+            const excerptElement = $article.find('p, .excerpt, [class*="excerpt"]').first();
 
-        if (lastPageButton) {
-            console.log('Navigating to last page...');
-            await Promise.all([
-                page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }),
-                lastPageButton.click()
-            ]);
-            await page.waitForTimeout(2000);
-        } else {
-            console.log('No pagination found, scraping from current page...');
-        }
+            const title = titleElement.text().trim();
+            const url = linkElement.attr('href');
+            const author = authorElement.text().trim() || 'BeyondChats Team';
+            const publishedDate = dateElement.attr('datetime') || dateElement.text().trim() || new Date().toISOString();
+            const excerpt = excerptElement.text().trim();
 
-        console.log('Extracting articles...');
-        const articles = await page.evaluate(() => {
-            const articleElements = document.querySelectorAll('article, .post, .blog-post, [class*="article"], [class*="post"]');
-            const results = [];
-
-            for (let i = 0; i < Math.min(5, articleElements.length); i++) {
-                const article = articleElements[i];
-
-                const titleElement = article.querySelector('h1, h2, h3, .title, [class*="title"]');
-                const linkElement = article.querySelector('a');
-                const dateElement = article.querySelector('time, .date, [class*="date"]');
-                const authorElement = article.querySelector('.author, [class*="author"]');
-                const contentElement = article.querySelector('p, .excerpt, .description, [class*="excerpt"]');
-
-                const title = titleElement?.textContent?.trim() || 'Untitled Article';
-                const url = linkElement?.href || window.location.href;
-                const publishedDate = dateElement?.getAttribute('datetime') || dateElement?.textContent?.trim() || new Date().toISOString();
-                const author = authorElement?.textContent?.trim() || 'BeyondChats Team';
-                const content = contentElement?.textContent?.trim() || '';
-
-                results.push({
+            if (title && url) {
+                articles.push({
                     title,
-                    url,
-                    published_date: publishedDate,
+                    url: url.startsWith('http') ? url : `https://beyondchats.com${url}`,
                     author,
-                    content
+                    published_date: publishedDate,
+                    content: excerpt || title
                 });
             }
-
-            return results;
         });
-
-        console.log(`Found ${articles.length} articles`);
 
         if (articles.length === 0) {
             console.log('No articles found with standard selectors, trying alternative approach...');
 
-            const alternativeArticles = await page.evaluate(() => {
-                const headings = document.querySelectorAll('h1, h2, h3');
-                const results = [];
+            $('h2 a, h3 a').each((index, element) => {
+                if (articles.length >= 5) return false;
 
-                for (let i = 0; i < Math.min(5, headings.length); i++) {
-                    const heading = headings[i];
-                    const link = heading.querySelector('a') || heading.closest('a');
+                const $link = $(element);
+                const title = $link.text().trim();
+                const url = $link.attr('href');
 
-                    results.push({
-                        title: heading.textContent.trim(),
-                        url: link?.href || window.location.href,
-                        published_date: new Date().toISOString(),
-                        author: 'BeyondChats Team',
-                        content: heading.textContent.trim()
+                if (title && url && url.includes('/blogs/')) {
+                    const $parent = $link.closest('article, div, section');
+                    const author = $parent.find('[class*="author"]').text().trim() || 'BeyondChats Team';
+                    const date = $parent.find('time, [class*="date"]').text().trim() || new Date().toISOString();
+                    const excerpt = $parent.find('p').first().text().trim();
+
+                    articles.push({
+                        title,
+                        url: url.startsWith('http') ? url : `https://beyondchats.com${url}`,
+                        author,
+                        published_date: date,
+                        content: excerpt || title
                     });
                 }
-
-                return results;
             });
-
-            articles.push(...alternativeArticles);
         }
 
-        console.log('Storing articles in database...');
+        console.log(`Found ${articles.length} articles on page ${LAST_PAGE_NUMBER}`);
+
+        if (articles.length === 0) {
+            console.log('No articles could be scraped. Please check the website structure.');
+            return;
+        }
+
+        console.log('\nStoring articles in database...');
         let successCount = 0;
 
         for (const article of articles) {
@@ -128,6 +104,7 @@ async function scrapeArticles() {
                 } else {
                     successCount++;
                     console.log(`Stored: ${article.title}`);
+                    console.log(`  URL: ${article.url}`);
                 }
             } catch (err) {
                 console.error(`Error storing article "${article.title}":`, err.message);
@@ -137,20 +114,17 @@ async function scrapeArticles() {
         console.log(`\nScraping completed. Successfully stored ${successCount} out of ${articles.length} articles.`);
 
     } catch (error) {
-        console.error('Scraping error:', error);
+        console.error('Scraping error:', error.message);
         throw error;
-    } finally {
-        await browser.close();
-        console.log('Browser closed.');
     }
 }
 
 scrapeArticles()
     .then(() => {
-        console.log('Script finished successfully.');
+        console.log('\nScript finished successfully.');
         process.exit(0);
     })
     .catch((error) => {
-        console.error('Script failed:', error);
+        console.error('\nScript failed:', error);
         process.exit(1);
     });
