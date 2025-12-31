@@ -3,7 +3,63 @@ import * as cheerio from 'cheerio';
 import { supabase } from './config/database.js';
 
 const BEYONDCHATS_BLOGS_URL = 'https://beyondchats.com/blogs';
-const LAST_PAGE_NUMBER = 15;
+const LAST_PAGE_NUMBER = 14;
+
+async function scrapeFullArticle(url) {
+    try {
+        console.log(`  Fetching full content from: ${url}`);
+        const response = await axios.get(url, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            },
+            timeout: 10000
+        });
+
+        const $ = cheerio.load(response.data);
+
+        $('script, style, nav, header, footer, aside, .advertisement, .ads, .sidebar').remove();
+
+        const selectors = [
+            'article .entry-content',
+            'article .post-content',
+            'article .content',
+            '.article-content',
+            '.post-content',
+            '.entry-content',
+            'article',
+            'main'
+        ];
+
+        let content = '';
+
+        for (const selector of selectors) {
+            const element = $(selector);
+            if (element.length > 0) {
+                content = element.find('p, h1, h2, h3, h4, li').map((i, el) => {
+                    const text = $(el).text().trim();
+                    return text.length > 20 ? text : '';
+                }).get().filter(t => t).join('\n\n');
+
+                if (content.length > 300) {
+                    break;
+                }
+            }
+        }
+
+        if (!content || content.length < 300) {
+            content = $('p').map((i, el) => $(el).text().trim()).get()
+                .filter(text => text.length > 50)
+                .slice(0, 20)
+                .join('\n\n');
+        }
+
+        return content || 'Content not available';
+
+    } catch (error) {
+        console.error(`  Failed to fetch full content: ${error.message}`);
+        return 'Content not available';
+    }
+}
 
 async function scrapeArticles() {
     try {
@@ -18,68 +74,74 @@ async function scrapeArticles() {
         });
 
         const $ = cheerio.load(response.data);
-        const articles = [];
+        const articleLinks = [];
 
         $('article, .post, [class*="post"]').each((index, element) => {
-            if (articles.length >= 5) return false;
+            if (articleLinks.length >= 5) return false;
 
             const $article = $(element);
-
             const titleElement = $article.find('h1, h2, h3, .entry-title, [class*="title"]').first();
             const linkElement = $article.find('a').first();
             const authorElement = $article.find('.author, [class*="author"] a, [rel="author"]').first();
             const dateElement = $article.find('time, .date, [class*="date"]').first();
-            const excerptElement = $article.find('p, .excerpt, [class*="excerpt"]').first();
 
             const title = titleElement.text().trim();
-            const url = linkElement.attr('href');
+            const articleUrl = linkElement.attr('href');
             const author = authorElement.text().trim() || 'BeyondChats Team';
             const publishedDate = dateElement.attr('datetime') || dateElement.text().trim() || new Date().toISOString();
-            const excerpt = excerptElement.text().trim();
 
-            if (title && url) {
-                articles.push({
+            if (title && articleUrl) {
+                articleLinks.push({
                     title,
-                    url: url.startsWith('http') ? url : `https://beyondchats.com${url}`,
+                    url: articleUrl.startsWith('http') ? articleUrl : `https://beyondchats.com${articleUrl}`,
                     author,
-                    published_date: publishedDate,
-                    content: excerpt || title
+                    published_date: publishedDate
                 });
             }
         });
 
-        if (articles.length === 0) {
+        if (articleLinks.length === 0) {
             console.log('No articles found with standard selectors, trying alternative approach...');
 
             $('h2 a, h3 a').each((index, element) => {
-                if (articles.length >= 5) return false;
+                if (articleLinks.length >= 5) return false;
 
                 const $link = $(element);
                 const title = $link.text().trim();
-                const url = $link.attr('href');
+                const articleUrl = $link.attr('href');
 
-                if (title && url && url.includes('/blogs/')) {
+                if (title && articleUrl && articleUrl.includes('/blogs/')) {
                     const $parent = $link.closest('article, div, section');
                     const author = $parent.find('[class*="author"]').text().trim() || 'BeyondChats Team';
                     const date = $parent.find('time, [class*="date"]').text().trim() || new Date().toISOString();
-                    const excerpt = $parent.find('p').first().text().trim();
 
-                    articles.push({
+                    articleLinks.push({
                         title,
-                        url: url.startsWith('http') ? url : `https://beyondchats.com${url}`,
+                        url: articleUrl.startsWith('http') ? articleUrl : `https://beyondchats.com${articleUrl}`,
                         author,
-                        published_date: date,
-                        content: excerpt || title
+                        published_date: date
                     });
                 }
             });
         }
 
-        console.log(`Found ${articles.length} articles on page ${LAST_PAGE_NUMBER}`);
+        console.log(`Found ${articleLinks.length} article links on page ${LAST_PAGE_NUMBER}\n`);
 
-        if (articles.length === 0) {
+        if (articleLinks.length === 0) {
             console.log('No articles could be scraped. Please check the website structure.');
             return;
+        }
+
+        console.log('Fetching full content for each article...\n');
+        const articles = [];
+
+        for (const articleInfo of articleLinks) {
+            const fullContent = await scrapeFullArticle(articleInfo.url);
+            articles.push({
+                ...articleInfo,
+                content: fullContent
+            });
+            await new Promise(resolve => setTimeout(resolve, 1000));
         }
 
         console.log('\nStoring articles in database...');
@@ -105,6 +167,7 @@ async function scrapeArticles() {
                     successCount++;
                     console.log(`Stored: ${article.title}`);
                     console.log(`  URL: ${article.url}`);
+                    console.log(`  Content length: ${article.content.length} characters`);
                 }
             } catch (err) {
                 console.error(`Error storing article "${article.title}":`, err.message);

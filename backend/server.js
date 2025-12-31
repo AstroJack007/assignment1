@@ -187,15 +187,69 @@ app.delete('/api/articles/:id', async (req, res) => {
     }
 });
 
-app.get('/health', (req, res) => {
-    res.json({
-        status: 'healthy',
-        timestamp: new Date().toISOString()
-    });
+app.post('/api/articles/:id/enhance', async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        const { data: article, error: fetchError } = await supabase
+            .from('articles')
+            .select('*')
+            .eq('id', id)
+            .single();
+
+        if (fetchError) throw fetchError;
+
+        if (!article) {
+            return res.status(404).json({
+                success: false,
+                message: 'Article not found'
+            });
+        }
+
+        if (article.is_enhanced) {
+            return res.status(400).json({
+                success: false,
+                message: 'Article is already enhanced'
+            });
+        }
+
+        // Use real AI enhancement
+        const { enhanceArticle } = await import('./enhancement-service.js');
+        const { content: enhancedContent, citations } = await enhanceArticle(article);
+
+        const enhancedArticle = {
+            title: `${article.title} (Enhanced)`,
+            content: enhancedContent,
+            url: article.url,
+            author: article.author,
+            published_date: article.published_date,
+            is_enhanced: true,
+            original_id: article.id,
+            citations: citations
+        };
+
+        const { data: newArticle, error: insertError } = await supabase
+            .from('articles')
+            .insert([enhancedArticle])
+            .select();
+
+        if (insertError) throw insertError;
+
+        res.json({
+            success: true,
+            message: 'Article enhanced successfully',
+            data: newArticle[0]
+        });
+    } catch (error) {
+        console.error('Error enhancing article:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to enhance article',
+            error: error.message
+        });
+    }
 });
 
 app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
-    console.log(`Health check: http://localhost:${PORT}/health`);
-    console.log(`API endpoint: http://localhost:${PORT}/api/articles`);
 });
