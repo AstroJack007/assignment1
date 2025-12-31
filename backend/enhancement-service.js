@@ -1,31 +1,39 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import axios from 'axios';
+import { ZenRows } from 'zenrows';
 import * as cheerio from 'cheerio';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const ZENROWS_API_KEY = process.env.ZENROWS_API_KEY;
 
 if (!GEMINI_API_KEY) {
     console.error('Warning: GEMINI_API_KEY not set. Enhancement will fail.');
 }
 
-const genAI = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
+if (!ZENROWS_API_KEY) {
+    console.error('Warning: ZENROWS_API_KEY not set. Scraping will fail.');
+}
 
-// Search Google for similar articles
+const genAI = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
+const zenrows = ZENROWS_API_KEY ? new ZenRows(ZENROWS_API_KEY) : null;
+
+// Search Google for similar articles using ZenRows
 export async function searchGoogle(query) {
     try {
+        if (!zenrows) {
+            throw new Error('ZenRows not initialized. Check ZENROWS_API_KEY.');
+        }
+
         const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-        const response = await axios.get(searchUrl, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.5',
-            }
+
+        const htmlResponse = await zenrows.get(searchUrl, {
+            js_render: false,
+            premium_proxy: false
         });
 
-        const $ = cheerio.load(response.data);
+        const $ = cheerio.load(htmlResponse);
         const results = [];
 
         $('div.g, div[data-sokoban-container]').each((index, element) => {
@@ -43,7 +51,6 @@ export async function searchGoogle(query) {
             }
         });
 
-        console.log(`Found ${results.length} search results for: ${query}`);
         return results;
 
     } catch (error) {
@@ -52,17 +59,19 @@ export async function searchGoogle(query) {
     }
 }
 
-// Scrape article content from URL
+// Scrape article content from URL using ZenRows
 export async function scrapeArticleContent(url) {
     try {
-        const response = await axios.get(url, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            },
-            timeout: 10000
+        if (!zenrows) {
+            throw new Error('ZenRows not initialized. Check ZENROWS_API_KEY.');
+        }
+
+        const htmlResponse = await zenrows.get(url, {
+            js_render: false,
+            premium_proxy: false
         });
 
-        const $ = cheerio.load(response.data);
+        const $ = cheerio.load(htmlResponse);
 
         $('script, style, nav, header, footer, aside, .advertisement, .ads').remove();
 
@@ -95,7 +104,6 @@ export async function scrapeArticleContent(url) {
                 .join('\n\n');
         }
 
-        console.log(`Scraped ${content.length} characters from: ${url}`);
         return content;
 
     } catch (error) {
@@ -111,7 +119,7 @@ async function enhanceArticleContent(article, referenceArticles) {
             throw new Error('Gemini AI not initialized. Check GEMINI_API_KEY.');
         }
 
-        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+        const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
 
         const prompt = `You are a professional content writer. I need you to rewrite and enhance the following article based on the style and formatting of the reference articles provided.
 
@@ -148,22 +156,16 @@ Return ONLY the enhanced article content without any additional explanations or 
 // Main enhancement function
 export async function enhanceArticle(article) {
     try {
-        console.log(`Starting enhancement for: ${article.title}`);
-
         // Step 1: Search Google for similar articles
-        console.log('Searching Google for reference articles...');
         const searchResults = await searchGoogle(article.title);
 
         if (searchResults.length === 0) {
             throw new Error('No search results found');
         }
 
-        console.log(`Found ${searchResults.length} reference articles`);
-
         // Step 2: Scrape content from reference articles
         const referenceArticles = [];
         for (const result of searchResults.slice(0, 2)) {
-            console.log(`Scraping: ${result.url}`);
             const content = await scrapeArticleContent(result.url);
             if (content) {
                 referenceArticles.push({
@@ -179,7 +181,6 @@ export async function enhanceArticle(article) {
         }
 
         // Step 3: Enhance with LLM
-        console.log('Enhancing article with AI...');
         const enhancedContent = await enhanceArticleContent(article, referenceArticles);
 
         // Step 4: Add citations
@@ -189,8 +190,6 @@ export async function enhanceArticle(article) {
                 url: ref.url
             }))
         };
-
-        console.log('Enhancement completed successfully');
 
         return {
             content: enhancedContent,
